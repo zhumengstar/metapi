@@ -17,6 +17,10 @@ import {
   upsertAccountTokenGroupEnabledPreference,
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
+import {
+  ACCOUNT_TOKEN_SYNC_TIMEOUT_MS,
+  formatAccountTokenSyncTimeout,
+} from '../../services/accountTokenSyncPolicy.js';
 import { getAutoReloginConfig, getCredentialModeFromExtraConfig, getProxyUrlFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserId } from '../../services/accountExtraConfig.js';
 import { decryptAccountPassword } from '../../services/accountCredentialService.js';
 import {
@@ -145,7 +149,6 @@ type EnsureGroupTokensExecutionResult = {
   syncedUpdated: number;
 };
 
-const TOKEN_SYNC_TIMEOUT_MS = 15_000;
 const GROUP_TOKEN_ENSURE_TIMEOUT_MS = 60_000;
 const SYNC_ALL_BATCH_SIZE = 3;
 const ACCOUNT_TOKEN_DELETE_TIMEOUT_MS = 15_000;
@@ -514,8 +517,8 @@ async function tryActivateAccount(row: AccountWithSiteRow): Promise<AccountActiv
         getProxyUrlFromExtraConfig(row.accounts.extraConfig),
         () => adapter.login(row.sites.url, relogin.username, password),
       ),
-      TOKEN_SYNC_TIMEOUT_MS,
-      `账号激活超时（${Math.max(1, Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000))}s）`,
+      ACCOUNT_TOKEN_SYNC_TIMEOUT_MS,
+      `账号激活超时（${formatAccountTokenSyncTimeout()}）`,
     );
 
     if (!loginResult.success || !loginResult.accessToken) {
@@ -667,8 +670,8 @@ async function executeAccountTokenSync(row: AccountWithSiteRow): Promise<SyncExe
     const tokens = await withTimeout(
       () => withAccountProxyOverride(accountProxyUrl,
         () => adapter.getApiTokens(activeRow.sites.url, activeRow.accounts.accessToken, platformUserId)),
-      TOKEN_SYNC_TIMEOUT_MS,
-      `token sync timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
+      ACCOUNT_TOKEN_SYNC_TIMEOUT_MS,
+      `token sync timeout (${formatAccountTokenSyncTimeout()})`,
     );
 
     if (tokens.length === 0) {
@@ -807,7 +810,7 @@ async function executeSyncAllAccountTokens() {
   return { summary, results, coverageRefresh, pricingRefresh };
 }
 
-async function fetchUpstreamApiTokens(row: AccountWithSiteRow, timeoutMs = TOKEN_SYNC_TIMEOUT_MS) {
+async function fetchUpstreamApiTokens(row: AccountWithSiteRow, timeoutMs = ACCOUNT_TOKEN_SYNC_TIMEOUT_MS) {
   const adapter = getAdapter(row.sites.platform);
   if (!adapter) throw new Error(`不支持的平台: ${row.sites.platform}`);
   const platformUserId = resolvePlatformUserId(row.accounts.extraConfig, row.accounts.username);
@@ -888,8 +891,8 @@ async function deleteAllUpstreamAccountTokens(row: AccountWithSiteRow): Promise<
     const upstreamTokens = await withTimeout(
       () => withAccountProxyOverride(accountProxyUrl,
         () => adapter.getApiTokens(activeRow.sites.url, activeRow.accounts.accessToken, platformUserId)),
-      TOKEN_SYNC_TIMEOUT_MS,
-      `token list timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
+      ACCOUNT_TOKEN_SYNC_TIMEOUT_MS,
+      `token list timeout (${formatAccountTokenSyncTimeout()})`,
     );
 
     let deleted = 0;
@@ -1408,7 +1411,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       try {
         syncResult = await executeAccountTokenSync(row);
       } catch (error: any) {
-        const refreshedTokens = await fetchUpstreamApiTokens(row, TOKEN_SYNC_TIMEOUT_MS).catch(() => []);
+        const refreshedTokens = await fetchUpstreamApiTokens(row, ACCOUNT_TOKEN_SYNC_TIMEOUT_MS).catch(() => []);
         const matchedAfterCreate = refreshedTokens.find((token) => {
           const name = String(token.name || '').trim();
           const group = normalizeTokenGroupKey(token.tokenGroup || token.name);
@@ -1424,7 +1427,7 @@ export async function accountTokensRoutes(app: FastifyInstance) {
         syncResult = buildCapturedTokenSyncResult(row, convergence.tokenSync);
       }
       if (syncResult.status !== 'synced' && /timeout|超时/i.test(String(syncResult.message || syncResult.reason || ''))) {
-        const refreshedTokens = await fetchUpstreamApiTokens(row, TOKEN_SYNC_TIMEOUT_MS).catch(() => []);
+        const refreshedTokens = await fetchUpstreamApiTokens(row, ACCOUNT_TOKEN_SYNC_TIMEOUT_MS).catch(() => []);
         const matchedAfterCreate = refreshedTokens.find((token) => {
           const name = String(token.name || '').trim();
           const group = normalizeTokenGroupKey(token.tokenGroup || token.name);

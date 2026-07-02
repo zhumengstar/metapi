@@ -3,6 +3,10 @@ import { fetch } from 'undici';
 import { db, schema } from '../db/index.js';
 import { getProxyUrlFromExtraConfig, resolvePlatformUserId } from './accountExtraConfig.js';
 import { autoReloginAccount, isUpstreamAuthenticationError } from './accountAutoReloginService.js';
+import {
+  ACCOUNT_TOKEN_SYNC_TIMEOUT_MS,
+  formatAccountTokenSyncTimeout,
+} from './accountTokenSyncPolicy.js';
 import { maskToken, resolveAccountTokenValueStatus } from './accountTokenService.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
 import {
@@ -92,7 +96,6 @@ export type TokenGroupPricingGroupsOptions = {
 };
 
 const GROUP_FETCH_TIMEOUT_MS = 8_000;
-const TOKEN_SYNC_TIMEOUT_MS = 15_000;
 
 function isSiteDisabled(status?: string | null): boolean {
   return (status || 'active') === 'disabled';
@@ -863,8 +866,8 @@ async function syncAccountTokensFromLoginRows(rows: Array<{ accounts: AccountRow
       let tokens = await withTimeout(
         () => withAccountProxyOverride(accountProxyUrl,
           () => adapter.getApiTokens(row.sites.url, accessToken, platformUserId)),
-        TOKEN_SYNC_TIMEOUT_MS,
-        `token sync timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
+        ACCOUNT_TOKEN_SYNC_TIMEOUT_MS,
+        `token sync timeout (${formatAccountTokenSyncTimeout()})`,
       );
 
       if (tokens.length === 0) {
