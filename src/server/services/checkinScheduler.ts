@@ -162,9 +162,18 @@ function createBalanceTask(cronExpr: string) {
   return cron.schedule(cronExpr, async () => {
     console.log(`[Scheduler] Refreshing balances at ${new Date().toISOString()}`);
     try {
-      await refreshAllBalances();
+      const results = await refreshAllBalances();
+      const summary = results.reduce(
+        (counts, result) => {
+          counts[result.status] += 1;
+          return counts;
+        },
+        { success: 0, skipped: 0, failed: 0 },
+      );
       await routeRefreshWorkflow.refreshModelsAndRebuildRoutes();
-      console.log('[Scheduler] Balance refresh complete');
+      console.log(
+        `[Scheduler] Balance refresh complete: success=${summary.success}, skipped=${summary.skipped}, failed=${summary.failed}`,
+      );
     } catch (err) {
       console.error('[Scheduler] Balance refresh error:', err);
     }

@@ -68,6 +68,8 @@ function isUnsupportedCheckinRuntimeHealth(health: ReturnType<typeof extractRunt
 const INCOME_LOG_TYPES = [1, 4] as const;
 const LOG_PAGE_SIZE = 100;
 const LOG_MAX_PAGES = 6;
+const DEFAULT_BALANCE_REFRESH_CONCURRENCY = 4;
+const MAX_BALANCE_REFRESH_CONCURRENCY = 16;
 
 function supportsTodayIncomeLogFallback(platform?: string | null): boolean {
   const normalized = (platform || '').toLowerCase();
@@ -423,25 +425,89 @@ export async function refreshBalance(accountId: number) {
   return balanceInfo;
 }
 
-export async function refreshAllBalances() {
+export interface RefreshAllBalancesOptions {
+  /** Maximum number of upstream balance requests in flight at once. */
+  concurrency?: number;
+}
+
+export interface RefreshAllBalancesResult {
+  accountId: number;
+  balance: number | null;
+  status: 'success' | 'skipped' | 'failed';
+  reason?: string;
+}
+
+function sanitizeBalanceRefreshError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error || '余额刷新失败');
+  return raw
+    .replace(/(authorization\s*:\s*bearer\s+|bearer\s+)[^\s,;]+/gi, '$1[redacted]')
+    .replace(/([?&](?:access_token|refresh_token|token|password)=)[^&\s]+/gi, '$1[redacted]')
+    .replace(/(cookie\s*:\s*)[^\r\n]+/gi, '$1[redacted]')
+    .slice(0, 240);
+}
+
+function normalizeBalanceRefreshConcurrency(value?: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_BALANCE_REFRESH_CONCURRENCY;
+  return Math.min(
+    MAX_BALANCE_REFRESH_CONCURRENCY,
+    Math.max(1, Math.trunc(value as number)),
+  );
+}
+
+export async function refreshAllBalances(options: RefreshAllBalancesOptions = {}) {
   const rows = await db
     .select()
     .from(schema.accounts)
     .where(eq(schema.accounts.status, 'active'))
     .all();
 
-  const results: Array<{ accountId: number; balance: number | null }> = [];
+  const results: RefreshAllBalancesResult[] = new Array(rows.length);
+  const concurrency = normalizeBalanceRefreshConcurrency(options.concurrency);
+  let nextIndex = 0;
 
-  await Promise.all(
-    rows.map(async (account) => {
+  const refreshWorker = async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= rows.length) return;
+
+      const account = rows[index];
       try {
         const info = await refreshBalance(account.id);
-        results.push({ accountId: account.id, balance: info?.balance ?? null });
-      } catch {
-        results.push({ accountId: account.id, balance: null });
+        if (!info) {
+          results[index] = {
+            accountId: account.id,
+            balance: null,
+            status: 'skipped',
+            reason: 'account_not_found_or_platform_unsupported',
+          };
+        } else if ('skipped' in info && info.skipped) {
+          results[index] = {
+            accountId: account.id,
+            balance: info.balance ?? null,
+            status: 'skipped',
+            reason: info.reason || 'refresh_skipped',
+          };
+        } else {
+          results[index] = {
+            accountId: account.id,
+            balance: info.balance ?? null,
+            status: 'success',
+          };
+        }
+      } catch (error) {
+        results[index] = {
+          accountId: account.id,
+          balance: null,
+          status: 'failed',
+          reason: sanitizeBalanceRefreshError(error),
+        };
       }
-    }),
-  );
+    }
+  };
+
+  const workerCount = Math.min(concurrency, rows.length);
+  await Promise.all(Array.from({ length: workerCount }, () => refreshWorker()));
 
   return results;
 }

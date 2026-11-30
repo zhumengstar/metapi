@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
+import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { sendNotification } from './notifyService.js';
 
 export type BackgroundTaskStatus = 'pending' | 'running' | 'succeeded' | 'failed';
@@ -165,15 +166,15 @@ function buildTaskEventMessage(message: string, task: Pick<BackgroundTask, 'crea
 
 async function appendTaskEvent(level: 'info' | 'warning' | 'error', title: string, message: string, task: BackgroundTask) {
   try {
-    const row = await db.insert(schema.events).values({
+    const result = await db.insert(schema.events).values({
       type: 'status',
       title,
       message: buildTaskEventMessage(message, task),
       level,
       relatedType: 'task',
       createdAt: task.startedAt || task.createdAt,
-    }).returning({ id: schema.events.id }).get();
-    return row?.id ?? null;
+    }).run();
+    return requireInsertedRowId(result, '任务事件写入后未返回 ID');
   } catch (error) {
     console.warn(`[background-task] failed to persist ${level} event for ${task.id}: ${(error as Error)?.message || 'unknown error'}`);
     return null;

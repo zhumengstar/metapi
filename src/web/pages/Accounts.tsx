@@ -89,7 +89,7 @@ const ACCOUNT_SEGMENTS: Array<{
 const SITE_SELECT_SEARCH_PLACEHOLDER = "筛选站点（名称 / 平台 / URL）";
 
 function createLoginForm() {
-  return { siteId: 0, username: "", password: "" };
+  return { siteId: 0, username: "", password: "", accessToken: "" };
 }
 
 function createTokenForm(credentialMode: "session" | "apikey" = "session") {
@@ -470,15 +470,19 @@ export default function Accounts() {
   }, []);
 
   const handleLoginAdd = async () => {
-    if (!loginForm.siteId || !loginForm.username || !loginForm.password) return;
+    const hasPasswordCredentials =
+      loginForm.username.trim().length > 0 && loginForm.password.length > 0;
+    const hasAccessToken = loginForm.accessToken.trim().length > 0;
+    if (!loginForm.siteId || (!hasPasswordCredentials && !hasAccessToken)) return;
     setSaving(true);
     try {
       const result = await api.loginAccount(loginForm);
       if (result.success) {
         closeAddPanel();
+        const accountName = result.account?.username || loginForm.username || "账号";
         const msg = result.apiTokenFound
-          ? `账号 "${loginForm.username}" 已添加，API Key 已自动获取`
-          : `账号 "${loginForm.username}" 已添加（未找到 API Key，请手动设置）`;
+          ? `账号 "${accountName}" 已添加，API Key 已自动获取`
+          : `账号 "${accountName}" 已添加（未找到 API Key，请手动设置）`;
         toast.success(msg);
         load(true);
       } else {
@@ -2268,13 +2272,25 @@ export default function Accounts() {
                       onKeyDown={(e) => e.key === "Enter" && handleLoginAdd()}
                       style={inputStyle}
                     />
+                    <input
+                      placeholder={tr("访问令牌（密码登录失败时使用，可选）")}
+                      value={loginForm.accessToken}
+                      onChange={(e) =>
+                        setLoginForm((f) => ({
+                          ...f,
+                          accessToken: e.target.value,
+                        }))
+                      }
+                      onKeyDown={(e) => e.key === "Enter" && handleLoginAdd()}
+                      style={inputStyle}
+                    />
                     <button
                       onClick={handleLoginAdd}
                       disabled={
                         saving ||
                         !loginForm.siteId ||
-                        !loginForm.username ||
-                        !loginForm.password
+                        (!loginForm.accessToken.trim() &&
+                          (!loginForm.username.trim() || !loginForm.password))
                       }
                       className="btn btn-success"
                       style={{ alignSelf: "flex-start" }}

@@ -893,6 +893,7 @@ export const api = {
     siteId: number;
     username: string;
     password: string;
+    accessToken?: string;
   }) =>
     request("/api/accounts/login", {
       method: "POST",

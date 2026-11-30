@@ -715,7 +715,17 @@ export async function accountsRoutes(app: FastifyInstance) {
           .send({ success: false, message: parsedBody.error });
       }
 
-      const { siteId, username, password } = parsedBody.data;
+      const {
+        siteId,
+        username,
+        password,
+        platformUserId,
+        refreshToken,
+        tokenExpiresAt,
+      } = parsedBody.data;
+      const providedAccessToken = String(parsedBody.data.accessToken || '').trim();
+      const providedRefreshToken =
+        typeof refreshToken === 'string' ? refreshToken.trim() : '';
 
       // Get site info
       const site = await db
@@ -730,18 +740,51 @@ export async function accountsRoutes(app: FastifyInstance) {
       if (!adapter)
         return { success: false, message: `不支持的平台: ${site.platform}` };
 
-      // Login to the target site
-      const loginResult = await adapter.login(site.url, username, password);
-      if (!loginResult.success || !loginResult.accessToken) {
+      // Login to the target site. Some upstreams throw on gateway/auth errors;
+      // normalize those errors so an explicitly supplied session token can be tried.
+      let loginResult: Awaited<ReturnType<typeof adapter.login>>;
+      try {
+        loginResult = await adapter.login(site.url, username, password);
+      } catch (error: unknown) {
+        loginResult = {
+          success: false,
+          message: error instanceof Error ? error.message : String(error || '登录请求失败'),
+        };
+      }
+      let sessionAccessToken = loginResult.success ? (loginResult.accessToken || '').trim() : '';
+      let tokenFallbackUserInfo: { username?: string } | null = null;
+      let usedAccessTokenFallback = false;
+      if (!sessionAccessToken && providedAccessToken) {
+        try {
+          const tokenResult = await adapter.verifyToken(site.url, providedAccessToken, platformUserId);
+          if (tokenResult.tokenType === 'session') {
+            sessionAccessToken = providedAccessToken;
+            tokenFallbackUserInfo = tokenResult.userInfo || null;
+            usedAccessTokenFallback = true;
+          }
+        } catch {}
+      }
+      if (!sessionAccessToken) {
         const normalizedFailure = normalizeLoginFailure(loginResult.message);
         return {
           success: false,
           shieldBlocked: normalizedFailure.shieldBlocked,
-          message: normalizedFailure.message,
+          message: providedAccessToken
+            ? `${normalizedFailure.message}；访问令牌验证失败，请提供可用的 Session Token`
+            : normalizedFailure.message,
         };
       }
 
-      const guessedPlatformUserId = guessPlatformUserIdFromUsername(username);
+      const accountUsername = (tokenFallbackUserInfo?.username || username).trim();
+      const managedRefreshToken =
+        providedRefreshToken ||
+        (loginResult.success && typeof loginResult.refreshToken === 'string'
+          ? loginResult.refreshToken.trim()
+          : '');
+      const managedTokenExpiresAt =
+        tokenExpiresAt ?? (loginResult.success ? loginResult.tokenExpiresAt : undefined);
+
+      const guessedPlatformUserId = platformUserId || guessPlatformUserIdFromUsername(accountUsername);
 
       // Auto-fetch API token(s)
       let apiToken: string | null = null;
@@ -753,14 +796,14 @@ export async function accountsRoutes(app: FastifyInstance) {
       try {
         apiToken = await adapter.getApiToken(
           site.url,
-          loginResult.accessToken,
+          sessionAccessToken,
           guessedPlatformUserId,
         );
       } catch {}
       try {
         apiTokens = await adapter.getApiTokens(
           site.url,
-          loginResult.accessToken,
+          sessionAccessToken,
           guessedPlatformUserId,
         );
       } catch {}
@@ -775,19 +818,31 @@ export async function accountsRoutes(app: FastifyInstance) {
         .where(
           and(
             eq(schema.accounts.siteId, siteId),
-            eq(schema.accounts.username, username),
+            eq(schema.accounts.username, accountUsername),
           ),
         )
         .get();
 
       const extraConfigPatch: Record<string, unknown> = {
         credentialMode: "session",
-        autoRelogin: {
+      };
+      if (!usedAccessTokenFallback) {
+        extraConfigPatch.autoRelogin = {
           username,
           passwordCipher: encryptAccountPassword(password),
           updatedAt: new Date().toISOString(),
-        },
-      };
+        };
+      }
+      if ((site.platform || '').toLowerCase() === 'sub2api' && managedRefreshToken) {
+        const parsedExpiresAt = typeof managedTokenExpiresAt === 'number'
+          ? Math.trunc(managedTokenExpiresAt)
+          : (typeof managedTokenExpiresAt === 'string'
+            ? Number.parseInt(managedTokenExpiresAt.trim(), 10)
+            : undefined);
+        extraConfigPatch.sub2apiAuth = parsedExpiresAt && Number.isFinite(parsedExpiresAt) && parsedExpiresAt > 0
+          ? { refreshToken: managedRefreshToken, tokenExpiresAt: parsedExpiresAt }
+          : { refreshToken: managedRefreshToken };
+      }
       if (guessedPlatformUserId) {
         extraConfigPatch.platformUserId = guessedPlatformUserId;
       }
@@ -802,7 +857,8 @@ export async function accountsRoutes(app: FastifyInstance) {
         await db
           .update(schema.accounts)
           .set({
-            accessToken: loginResult.accessToken,
+            accessToken: sessionAccessToken,
+            username: accountUsername,
             apiToken: preferredApiToken || undefined,
             checkinEnabled: true,
             status: "active",
@@ -819,8 +875,8 @@ export async function accountsRoutes(app: FastifyInstance) {
           idColumn: schema.accounts.id,
           values: {
             siteId,
-            username,
-            accessToken: loginResult.accessToken,
+            username: accountUsername,
+            accessToken: sessionAccessToken,
             apiToken: preferredApiToken || undefined,
             checkinEnabled: true,
             extraConfig,
@@ -861,6 +917,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       return {
         success: true,
         account,
+        usedAccessTokenFallback,
         apiTokenFound: !!preferredApiToken,
         tokenCount: apiTokens.length,
         reusedAccount: !!existing,

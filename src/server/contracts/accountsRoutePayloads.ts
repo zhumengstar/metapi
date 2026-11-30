@@ -55,6 +55,10 @@ const accountLoginPayloadSchema = z.object({
   siteId: z.number().int().positive(),
   username: z.string(),
   password: z.string(),
+  accessToken: z.string().optional(),
+  platformUserId: z.number().int().positive().optional(),
+  refreshToken: z.string().optional(),
+  tokenExpiresAt: z.union([z.number(), z.string()]).optional(),
 }).passthrough();
 
 const accountVerifyTokenPayloadSchema = z.object({
