@@ -26,3 +26,7 @@ docker/.env
 docs/plan/
 docs/plans/
 .ace-tool/
+
+__pycache__/
+*.py[cod]
+.playwright-mcp/
